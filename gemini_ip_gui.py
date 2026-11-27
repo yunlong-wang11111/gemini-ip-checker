@@ -36,14 +36,26 @@ C_DIM = "#888888"
 # --------------------------------------------------------------------------
 # 检测逻辑（复用 check_gemini_ip 的实现，只是把结果组织成"段"）
 # --------------------------------------------------------------------------
-def run_detect(proxy, timeout=20.0):
-    """返回 (segments, score)。segments 是 [(文本, 标签), ...]，标签供 Text 上色。"""
+def run_detect(proxy, timeout=20.0, cancel=None):
+    """返回 (segments, score, kind)。
+
+    segments 是 [(文本, 标签), ...]，标签供 Text 上色；
+    score 是分数，没查到出口 IP 或被停止时为 None；
+    kind 是 good / warn / bad / unverified / stopped，给状态栏上色用。
+    cancel 传一个 threading.Event：每查完一样东西看一眼，置位了就停。
+    """
     segs = []
 
     def add(text, tag=None):
         segs.append((text, tag))
 
-    add(f"代理：{proxy or '直连 / 系统 TUN'}\n\n", "dim")
+    def stopped():
+        if cancel is not None and cancel.is_set():
+            add("\n已手动停止，这次没有结论。\n", "bad_s")
+            return True
+        return False
+
+    add(f"代理：{proxy or '直连（不读系统代理）'}\n\n", "dim")
 
     # 1) 出口 IP
     try:
@@ -51,7 +63,7 @@ def run_detect(proxy, timeout=20.0):
     except Exception as e:
         add(f"[错误] 查出口 IP 失败：{e}\n", "bad_s")
         add("先确认代理通不通（浏览器能不能打开 google.com），再重试。\n", "dim")
-        return segs, None
+        return segs, None, "bad"
 
     add(f"出口 IP：{ip_info.get('query')}\n", "h1")
     add(f"  国家/地区 ：{ip_info.get('country')}（{ip_info.get('countryCode')}）"
@@ -64,8 +76,13 @@ def run_detect(proxy, timeout=20.0):
     proxied = bool(ip_info.get("proxy"))
     add(f"  机房 IP   ：{'是 ⚠' if hosting else '否 ✓'}\n", "warn_s" if hosting else "good_s")
     add(f"  代理标记  ：{'是 ⚠' if proxied else '否 ✓'}\n", "warn_s" if proxied else "good_s")
-    if (ip_info.get("countryCode") or "").upper() != "JP":
-        add("  注意      ：出口不是日区\n", "warn_s")
+    cc = (ip_info.get("countryCode") or "").upper()
+    if cc == "SG":
+        add("  地区      ：新加坡（通过率通常不比日区低）\n")
+    elif cc != "JP":
+        add("  注意      ：出口既不是日区也不是新加坡\n", "warn_s")
+    if stopped():
+        return segs, None, "stopped"
 
     # 2) Cloudflare 视角
     cf = {}
@@ -74,6 +91,9 @@ def run_detect(proxy, timeout=20.0):
         add(f"Cloudflare ：loc={cf.get('loc')}  colo={cf.get('colo')}  warp={cf.get('warp')}\n")
     except Exception as e:
         add(f"Cloudflare ：查询失败（{e}）\n", "dim")
+
+    if stopped():
+        return segs, None, "stopped"
 
     # 3) 真去开一次 Gemini
     gem = None
@@ -88,14 +108,16 @@ def run_detect(proxy, timeout=20.0):
 
     # 4) 结论
     score, verdict, reasons = core.grade(ip_info, cf, gem)
-    tag = "good" if score >= 80 else ("warn" if score >= 55 else "bad")
+    # Gemini 没连上时 core 会把分数封在 40、结论写"未能验证"——没验证到不等于干净
+    kind = core.kind_of(score, gem)
+    tag = "bad" if kind == "unverified" else kind
     add("\n" + "─" * 44 + "\n", "dim")
     add(f"{verdict}（{score}/100）\n", tag)
     for r in reasons:
         add(f"  · {r}\n", "dim")
     add("─" * 44 + "\n", "dim")
     add("时区设 Asia/Tokyo、浏览器语言加 ja-JP，再用无痕窗口复测一次。\n", "dim")
-    return segs, score
+    return segs, score, kind
 
 
 # --------------------------------------------------------------------------
@@ -107,6 +129,9 @@ class App(tk.Tk):
         self.title("Gemini 出口 IP 检测")
         self.configure(bg="#f5f6f7")
         self.busy = False
+        self._cancel = None
+        self._autofill_done = False   # 启动时的自动识别是否已经回来
+        self._pending_start = False   # 识别还没回来时用户就点了"开始检测"，先记下
 
         # 4K + 200% 缩放下，geometry 用物理像素而字体按 DIP 放大，
         # 所以窗口尺寸要按「逻辑单位 × 缩放倍率」来算，否则窗口只有一半大。
@@ -146,7 +171,7 @@ class App(tk.Tk):
         self.entry.pack(side="left", padx=8)
         self.entry.bind("<Return>", lambda _e: self.start())
         ttk.Button(row1, text="自动探测", command=self.detect_proxy).pack(side="left")
-        ttk.Label(self.top, text="留空 = 直连 / TUN 模式（启动时自动识别系统代理）",
+        ttk.Label(self.top, text="留空 = 真直连 / TUN 模式，不读系统代理（启动时自动识别本地 HTTP 代理）",
                   foreground=C_DIM).pack(anchor="w", pady=(4, 0))
 
         # 底部按钮栏：必须在结果区之前 pack，否则会被 expand 的结果区挤出去
@@ -196,20 +221,27 @@ class App(tk.Tk):
             "  · Cloudflare 眼里你在哪（和 ip-api 对不上 = 可能是广播 IP）\n"
             "  · 真去开一次 Gemini，看它会不会回落成「不支持该地区」\n\n",
         )
-        self.text.insert("end", "代理口留空 = 直连 / TUN；用 Clash、蘑菇一类的客户端就点「自动探测」。\n", "dim")
+        self.text.insert("end", "代理口留空 = 真直连 / TUN（不读系统代理）；"
+                                "用 Clash、蘑菇一类的客户端就点「自动探测」。\n", "dim")
         self.text.configure(state="disabled")
 
     # ---------------- 动作 ----------------
     def detect_proxy(self):
-        port = core.detect_local_proxy()
-        if port:
-            self.var_proxy.set(f"127.0.0.1:{port}")
-            self.set_status(f"发现本地 {port} 端口的代理")
-        else:
-            self.set_status("没找到常见代理端口（7890/7891/1080…）", C_WARN)
+        # 要一个个端口试连接，放后台线程跑，别把界面卡住
+        self.set_status("正在探测本地代理……")
+        self._run_async(core.find_local_proxies,
+                        lambda kind, payload: self._on_proxies_found(kind, payload, force=True))
 
     def start(self):
         if self.busy:
+            return
+
+        # 启动时的自动识别还没回来、而用户已经点了开始：先记下，识别完立刻开始。
+        # 否则会在"代理栏还空着"的时候按直连去测，等识别完再把端口填进去，前后对不上
+        # （实测：打开窗口立刻点开始检测就会这样）。
+        if not self._autofill_done and not self.var_proxy.get().strip():
+            self._pending_start = True
+            self.set_status("正在识别本地代理……识别完马上开始")
             return
 
         raw = self.var_proxy.get().strip()
@@ -233,14 +265,28 @@ class App(tk.Tk):
             return
 
         self.busy = True
-        self.btn.configure(state="disabled", text="检测中…")
+        self._cancel = threading.Event()
+        # 检测期间主按钮变成「停止」：节点不通时每一步都要等满超时，干等一分钟很难受
+        self.btn.configure(state="normal", text="停止", command=self.cancel)
         self.set_status("检测中……（约 3–20 秒，取决于节点通不通）")
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.insert("end", "正在检测，请稍候……\n", "dim")
         self.text.configure(state="disabled")
 
-        threading.Thread(target=self._work, args=(proxy,), daemon=True).start()
+        # 直接在主线程登记这次检测：_run_async 自己会起工作线程，并用 after 轮询取结果。
+        # （原先这里是"先起一个线程，再在那个线程里调 _run_async"——等于在工作线程里碰
+        #   after()。Tk 不是线程安全的，主线程那一刻恰好没在处理事件就会抛
+        #   "main thread is not in main loop"，而用 pythonw 启动时这个异常是看不见的。）
+        cancel = self._cancel
+        self._run_async(lambda: run_detect(proxy, cancel=cancel), self._on_detect_done)
+
+    def cancel(self):
+        if not (self.busy and self._cancel is not None):
+            return
+        self._cancel.set()
+        self.btn.configure(state="disabled")
+        self.set_status("正在停止……当前这一步最多还要等一个超时周期", C_WARN)
 
     @staticmethod
     def _local_port_state(proxy):
@@ -260,19 +306,40 @@ class App(tk.Tk):
         return port, not core.port_open(port)
 
     def _autofill_proxy(self):
-        """启动时后台识别系统代理，识别到就填进去（不卡界面）。"""
-        def done(kind, payload):
-            self._on_autofill(payload if kind == "ok" else None)
+        """启动时后台识别本地代理，识别到就填进去（不卡界面）。"""
+        self._run_async(core.find_local_proxies, self._on_proxies_found)
 
-        self._run_async(core.detect_local_proxy, done)
+    def _on_proxies_found(self, kind, payload, force=False):
+        if force:   # 用户点的「自动探测」是明确动作，直接覆盖
+            self._fill_proxy(payload if kind == "ok" else None)
+            return
+        # 启动时的自动识别：回来得晚时用户可能已经手填了内容 → 别把人家填的冲掉
+        self._autofill_done = True
+        if not self.var_proxy.get().strip():
+            self._fill_proxy(payload if kind == "ok" else None)
+        if self._pending_start:
+            self._pending_start = False
+            self.start()
 
-    def _on_autofill(self, port):
-        if port:
+    def _fill_proxy(self, found):
+        http_ports = (found or {}).get("http") or []
+        other = (found or {}).get("other") or []
+        if http_ports:
+            port = http_ports[0]
             self.var_proxy.set(f"127.0.0.1:{port}")
             self.set_status(f"已自动填入本机代理端口 {port}")
-        else:
+        elif other:
+            # 端口开着但不应答 HTTP 代理：多半是 SOCKS 口，直接填进去会连不上，提示正确的写法
             self.var_proxy.set("")
-            self.set_status("没检测到本地代理，按直连 / TUN 走")
+            self.set_status(f"{other[0]} 端口在监听但不是 HTTP 代理口（多半是 SOCKS），"
+                            f"要走它请手填 socks5://127.0.0.1:{other[0]}", C_WARN)
+        else:
+            ep = core.system_proxy_endpoint()
+            self.var_proxy.set("")
+            if ep and ep[0].lower() not in ("127.0.0.1", "localhost", "::1"):
+                self.set_status(f"系统代理指向 {ep[0]}:{ep[1]}，要用它请手动填入；留空按直连测", C_WARN)
+            else:
+                self.set_status("没检测到本地代理，按直连 / TUN 走")
 
     # ---------------- 线程 → 界面的安全通道 ----------------
     def _run_async(self, fn, on_done):
@@ -300,34 +367,36 @@ class App(tk.Tk):
 
         self.after(80, poll)
 
-    def _work(self, proxy):
-        self._run_async(lambda: run_detect(proxy), self._on_detect_done)
-
     def _on_detect_done(self, kind, payload):
         if kind == "err":
-            self._render([(f"\n检测出错：{payload}\n", "bad_s")], None)
+            self._render([(f"\n检测出错：{payload}\n", "bad_s")], None, "bad")
         else:
-            segs, score = payload
-            self._render(segs, score)
+            segs, score, result_kind = payload
+            self._render(segs, score, result_kind)
 
-    def _render(self, segs, score):
+    def _render(self, segs, score, kind="bad"):
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         for text, tag in segs:
             self.text.insert("end", text, (tag,) if tag else ())
         self.text.configure(state="disabled")
 
-        if score is None:
+        if kind == "stopped":
+            self.set_status("已停止", "#666666")
+        elif kind == "unverified":
+            self.set_status(f"未能验证 ❌（{score}）", C_BAD)
+        elif score is None:
             self.set_status("检测失败", C_BAD)
-        elif score >= 80:
+        elif kind == "good":
             self.set_status(f"干净 ✅（{score}）", C_GOOD)
-        elif score >= 55:
+        elif kind == "warn":
             self.set_status(f"可疑 ⚠️（{score}）", C_WARN)
         else:
             self.set_status(f"别用 ❌（{score}）", C_BAD)
 
         self.busy = False
-        self.btn.configure(state="normal", text="开始检测")
+        self._cancel = None
+        self.btn.configure(state="normal", text="开始检测", command=self.start)
 
     def copy(self):
         content = self.text.get("1.0", "end").strip()
@@ -341,10 +410,10 @@ class App(tk.Tk):
 
 # --------------------------------------------------------------------------
 def _selftest():
-    segs, score = run_detect(None, timeout=8)
+    segs, score, kind = run_detect(None, timeout=8)
     for text, _tag in segs:
         sys.stdout.write(text)
-    sys.stdout.write(f"\nSCORE={score}\n")
+    sys.stdout.write(f"\nSCORE={score} KIND={kind}\n")
 
 
 def _layouttest():
@@ -376,12 +445,16 @@ def _shot(path):
 
     app = App()
     app.update()
-    time.sleep(0.3)      # 等自动识别端口跑完
-    app.update()
+    # 等启动时的自动识别真的跑完再取代理栏：识别要逐个端口试探，固定睡一小会儿并不够，
+    # 抢在它前面取值会拿到空的、按直连去测（截图里代理栏和结果就对不上了）。
+    end = time.time() + 15
+    while not app._autofill_done and time.time() < end:
+        app.update()
+        time.sleep(0.03)
     raw = app.var_proxy.get().strip()
     proxy = core.norm_proxy(raw) if raw else None
-    segs, score = run_detect(proxy, timeout=8)
-    app._render(segs, score)
+    segs, score, kind = run_detect(proxy, timeout=8)
+    app._render(segs, score, kind)
     app.lift()
     app.attributes("-topmost", True)
     app.update()

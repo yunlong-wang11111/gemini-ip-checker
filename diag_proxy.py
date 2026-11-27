@@ -5,6 +5,9 @@ diag_proxy.py —— 查清本机到底哪个代理在跑
 
 扫常见代理端口 + 读系统代理设置 + 列出代理类进程，用来判断
 「代理地址该填什么」。只读，不改任何设置。
+
+端口"开着"不等于"能当 HTTP 代理用"（Clash 的 SOCKS 口、控制口也都开着），
+所以每个开着的端口都会再问一句，分开列。
 """
 
 import os
@@ -39,6 +42,14 @@ def port_open(port, host="127.0.0.1", timeout=0.25):
         return s.connect_ex((host, port)) == 0
     finally:
         s.close()
+
+
+def _import_speaks():
+    try:
+        from check_gemini_ip import speaks_http_proxy
+        return speaks_http_proxy
+    except ImportError:
+        return None
 
 
 def wininet_proxy():
@@ -94,14 +105,18 @@ def main():
     print("=" * 56)
     print("本地代理端口扫描")
     print("=" * 56)
-    opened = []
+    speaks = _import_speaks()
+    opened, http_opened = [], []
     for p in PORTS:
-        ok = port_open(p)
-        if ok:
-            opened.append(p)
-            print(f"  {p:<6} 开放  ← 可以填 127.0.0.1:{p}")
-        else:
+        if not port_open(p):
             print(f"  {p:<6} 关闭")
+            continue
+        opened.append(p)
+        if speaks and speaks(p):
+            http_opened.append(p)
+            print(f"  {p:<6} 开放  ← 能当 HTTP 代理，可以填 127.0.0.1:{p}")
+        else:
+            print(f"  {p:<6} 开放  ← 不应答 HTTP 代理（SOCKS 口 / 控制口），别当 HTTP 代理填")
 
     print("\n" + "=" * 56)
     print("系统代理（Windows Internet 设置）")
@@ -140,11 +155,13 @@ def main():
     print("\n" + "=" * 56)
     print("结论")
     print("=" * 56)
-    if opened:
-        guess = opened[0]
-        print(f"  有代理在监听：127.0.0.1:{guess}  →  界面上填这个，或用「自动探测」")
-        if 7890 not in opened:
-            print(f"  注意：7890 没开，别再填 7890 了")
+    if http_opened:
+        guess = http_opened[0]
+        print(f"  能当 HTTP 代理用的端口：127.0.0.1:{guess}  →  界面上填这个，或直接点「自动探测」")
+        print("  （端口以实际探测为准，别照抄教程里的 7890）")
+    elif opened:
+        print(f"  这些端口在监听，但不应答 HTTP 代理：{opened}")
+        print("  → 多半是 SOCKS 口：界面里手填 socks5://127.0.0.1:端口（需 pip install pysocks）")
     elif enable and server:
         print(f"  没有本地端口在听，但系统代理指向 {server}")
         print("  → 可能是 TUN/系统级代理：界面里把代理栏【清空】再检测")

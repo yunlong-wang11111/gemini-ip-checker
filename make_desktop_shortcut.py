@@ -5,6 +5,11 @@ make_desktop_shortcut.py —— 在桌面创建「Gemini节点检测」快捷方
 
 用 PowerShell -EncodedCommand 传中文路径，避开控制台 GBK 编码把路径搞乱的问题。
 重复运行是幂等的（覆盖同名快捷方式）。
+
+路径不用改：快捷方式指向"跑这个脚本的那个 Python 旁边的 pythonw"，脚本和工作目录
+取本文件所在目录，克隆到哪儿都能直接用。
+    python make_desktop_shortcut.py             # 创建 / 覆盖桌面快捷方式
+    python make_desktop_shortcut.py --dry-run   # 只打印将要写入的三个路径，不创建
 """
 
 import base64
@@ -13,9 +18,17 @@ import subprocess
 import sys
 
 DESKTOP_NAME = "Gemini节点检测.lnk"
-TARGET = r"D:\python\pythonw.EXE"
-SCRIPT = r"D:\gemini\gemini_ip_gui.py"
-WORKDIR = r"D:\gemini"
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(HERE, "gemini_ip_gui.py")
+WORKDIR = HERE
+
+
+def _pythonw():
+    """用哪个 Python 跑的这个脚本，就用它旁边的 pythonw（同一个安装、同一套库）。"""
+    if not sys.executable:
+        return "pythonw.exe"
+    cand = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    return cand if os.path.exists(cand) else sys.executable
 
 PS_TEMPLATE = r"""
 $ErrorActionPreference = 'Stop'
@@ -50,10 +63,18 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+    target = _pythonw()
+    print(f"快捷方式 → {target}")
+    print(f"脚本     → {SCRIPT}")
+    print(f"工作目录 → {WORKDIR}")
+    if "--dry-run" in sys.argv:
+        print("（--dry-run：只打印，不创建）")
+        return
+
     ps = (PS_TEMPLATE
           .replace("__NAME__", DESKTOP_NAME)
           .replace("__SCRIPT__", SCRIPT)
-          .replace("__TARGET__", TARGET)
+          .replace("__TARGET__", target)
           .replace("__WORKDIR__", WORKDIR))
     encoded = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
     proc = subprocess.run(
@@ -69,9 +90,11 @@ def main():
     if proc.returncode != 0:
         sys.exit(proc.returncode)
 
-    # 回读确认
-    desktop = os.path.join(os.path.expanduser("~"), "Desktop")
-    lnk = os.path.join(desktop, DESKTOP_NAME)
+    # 回读确认：认 PowerShell 实际写到的那条路径——桌面可能被挪到 OneDrive 或别的盘，
+    # 用 "~\Desktop" 去拼会对不上
+    lnk = out[len("OK "):].strip() if out.startswith("OK ") else ""
+    if not lnk:
+        lnk = os.path.join(os.path.expanduser("~"), "Desktop", DESKTOP_NAME)
     print(f"存在：{os.path.exists(lnk)}  →  {lnk}")
 
 

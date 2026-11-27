@@ -11,9 +11,10 @@
 ```powershell
 python gemini_ip_gui.py            # 图形界面（桌面快捷方式就是这个）
 python gemini_ip_gui.py --selftest # 不开界面，命令行直接出报告
-python check_gemini_ip.py          # 命令行版，可加 --proxy 127.0.0.1:7890
+python check_gemini_ip.py          # 命令行版：自动识别本地代理，识别不到就直连
+python check_gemini_ip.py --direct # 真直连（不读系统代理），TUN模式用这个
 python diag_proxy.py               # 不知道代理口该填什么时，先跑这个
-python make_desktop_shortcut.py    # 生成桌面快捷方式（先改文件顶部的三个路径）
+python make_desktop_shortcut.py    # 生成桌面快捷方式（路径自动定位，不用改）
 ```
 
 可选依赖：走socks5代理要 `pip install pysocks`；用 `--shot` 截图要 `pip install pillow`。
@@ -60,26 +61,40 @@ python make_desktop_shortcut.py    # 生成桌面快捷方式（先改文件顶�
 ## 检测工具
 
 ```powershell
-python check_gemini_ip.py                          # 直连 / TUN 模式
-python check_gemini_ip.py --proxy 127.0.0.1:7890   # 走 Clash 的混合口
+python check_gemini_ip.py                                    # 不指定就自动识别本地HTTP代理；识别不到就直连
+python check_gemini_ip.py --direct                           # 真直连（不读系统代理）；TUN模式用这个
+python check_gemini_ip.py --proxy 127.0.0.1:7890             # 指定HTTP代理
+python check_gemini_ip.py --proxy socks5://127.0.0.1:7891    # socks5，需 pysocks
 ```
 
-输出：出口IP的国家/ASN、ip-api的 `proxy`/`hosting` 标记、Cloudflare眼中的 `loc`、
+输出：出口IP的国家/ASN、ip-api的 `proxy`/`hosting` 标记、Cloudflare眼中的 `loc` 和IP、
 以及真去请求一次 `gemini.google.com/app` 看是否回落成"不支持地区"。
 
 评分解读：**≥80干净；55–79能用但会波动；<55换节点。**
 `hosting=True` 就是机房IP——Gemini最爱拒这类。
 
+两条硬规矩：
+
+- **没验证到不等于干净**：Gemini连不上（代理没开、节点不通、被墙）时分数封顶40，结论写「未能验证」，
+  不会因为IP看着干净就判"可以放心用"。加 `--no-gemini` 是主动跳过实测，结论会注明「仅查IP」。
+- **两个探针看到的必须是同一个出口**：ip-api和Cloudflare看到的出口不在同一个国家，说明有流量没走同一条路
+  （常见的是TUN模式下IPv6没被代理接管，或者代理按目标分流），这时查到的IP未必是Gemini实际走的那个，
+  会扣分并写明。Gemini实测只看未登录落地页，只能发现IP级的整页拦截，账号层面的地区限制测不出来。
+
 ### 图形界面（桌面快捷方式）
 
 桌面上有个 **「Gemini节点检测」** 快捷方式，双击即开（`pythonw` 启动，不弹黑框）。
-源码是 `gemini_ip_gui.py`，快捷方式由 `make_desktop_shortcut.py` 生成（可重跑）。
+源码是 `gemini_ip_gui.py`，快捷方式由 `make_desktop_shortcut.py` 生成（可重跑，路径自动定位）。
 
-- 代理框**启动时自动识别**：先读Windows系统代理设置，扫到再填；识别不到就留空走直连 / TUN
-- 「自动探测」会扫7890 / 7891 / 7897 / **17890（蘑菇加速器）** / 10809 / 1080等常见端口
+- 代理框**启动时自动识别**：先读Windows系统代理设置，再扫常见端口，识别不到就留空
+- 代理栏留空 = **真直连**，不读系统代理（TUN模式就这样测）
+- 「自动探测」会扫7890 / 7891 / 7897 / **17890（蘑菇加速器）** / 10809 / 1080等常见端口，
+  并对每个开着的端口实际问一句：只有能当HTTP代理用的才会被填入，纯SOCKS口会提示改填 `socks5://…`
+- 一打开就点「开始检测」也不会测错：会先等自动识别回来，再带着识别到的代理去测
+- 检测期间按钮变成「停止」，节点不通时不用干等
 - 填的端口没有程序监听时，会直接给出提示（而不是抛URL error）
-- 本机端口摸底用 `python diag_proxy.py`，能看到谁在监听、系统代理指向哪、代理进程叫什么
-- 结果按颜色标：绿=干净、橙=可疑、红=别用；「复制结果」可一键贴给别人
+- 本机端口摸底用 `python diag_proxy.py`，能看到谁在监听、哪些能当HTTP代理、系统代理指向哪、代理进程叫什么
+- 结果按颜色标：绿=干净、橙=可疑、红=不合格或未能验证；「复制结果」可一键贴给别人
 - 排错时命令行跑 `python gemini_ip_gui.py --selftest` 可以不开界面直接出报告
 
 ## 自建日本VPS：要多少钱
