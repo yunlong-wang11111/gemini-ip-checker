@@ -27,7 +27,14 @@ Gemini能不能用，主要看节点落地IP的类型，不看"哪家加速器�
 
 ## 快速开始
 
-环境：Windows + Python 3.8以上（[python.org](https://www.python.org/downloads/)的安装包自带tkinter）。
+**不想装Python：直接下载exe。** 到[Releases](https://github.com/yunlong-wang11111/gemini-ip-checker/releases/latest)
+下载 `gemini-ip-checker.exe`（Windows 64位，免安装，约30MB），双击打开，点「开始检测」就行。
+第一次启动要先解压，稍等几秒。
+
+这个exe没有数字签名：第一次运行时Windows可能提示"已保护你的电脑"，点「更多信息」→「仍要运行」；
+个别杀毒软件可能误报，介意的话请用下面的方式从源码运行。
+
+**用源码运行：** 环境是Windows + Python 3.8以上（[python.org](https://www.python.org/downloads/)的安装包自带tkinter）。
 
 ```powershell
 git clone https://github.com/yunlong-wang11111/gemini-ip-checker.git
@@ -35,7 +42,8 @@ cd gemini-ip-checker
 python gemini_ip_gui.py
 ```
 
-打开后点「开始检测」就行，代理地址会自动识别。想放桌面就跑一次 `python make_desktop_shortcut.py`。
+两种方式的代理地址都会自动识别。用源码的话，想放桌面就跑一次 `python make_desktop_shortcut.py`。
+命令行版（`check_gemini_ip.py`）只在源码里，没有打进exe。
 
 ## 命令行
 
@@ -92,6 +100,15 @@ python gemini_ip_gui.py
 python gemini_ip_gui.py --layouttest          # 检查按钮有没有被挤出窗口（不做真实检测）
 python gemini_ip_gui.py --shot preview.png    # 跑一次检测并把窗口截下来（需 pillow）
 ```
+
+## 自己打包
+
+```powershell
+pip install pyinstaller
+build_exe.bat
+```
+
+产物在 `dist\gemini-ip-checker.exe`。图标和版本信息在 `packaging\` 里；改版本号要同时改 `packaging\version_info.txt`。
 
 ## 附
 

@@ -468,7 +468,7 @@ def _shot(path):
     print(f"SHOT {path} {w}x{h}")
 
 
-def main():
+def _run():
     # DPI 感知必须在建窗前设置：否则 tkinter 报逻辑坐标、截图抓物理像素，会错位
     try:
         import ctypes
@@ -491,6 +491,26 @@ def main():
         _shot(out)
         return
     App().mainloop()
+
+
+def main():
+    # 打包成无控制台的 exe 后，sys.stdout / sys.stderr 是 None：
+    # 带参数跑（--selftest 等）时往里写会直接抛异常，这里换成丢弃输出
+    if sys.stdout is None or sys.stderr is None:
+        devnull = open(os.devnull, "w", encoding="utf-8")
+        sys.stdout = sys.stdout or devnull
+        sys.stderr = sys.stderr or devnull
+    try:
+        _run()
+    except Exception:
+        # 没有控制台时，异常不弹出来就是"双击了没反应"。把完整堆栈给用户看，方便反馈
+        import traceback
+        try:
+            from tkinter import messagebox
+            messagebox.showerror("Gemini节点检测出错了", traceback.format_exc())
+        except Exception:
+            pass
+        sys.exit(1)
 
 
 if __name__ == "__main__":
