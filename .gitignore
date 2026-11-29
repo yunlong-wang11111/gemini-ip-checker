@@ -8,3 +8,4 @@ diag_deep.py
 build/
 dist/
 *.spec
+progress.md
