@@ -3,7 +3,8 @@
 """
 gemini_ip_gui.py —— check_gemini_ip.py 的简易图形界面（Windows / tkinter）
 
-双击桌面「Gemini节点检测」快捷方式运行。
+运行：python gemini_ip_gui.py（也可以先跑 make_desktop_shortcut.py 生成桌面快捷方式，
+再双击「Gemini节点检测」）。
 排错用：
     python gemini_ip_gui.py --selftest     命令行跑一次检测（不开界面）
     python gemini_ip_gui.py --layouttest   打印关键控件坐标，验证按钮没被挤出窗口
@@ -126,7 +127,7 @@ def run_detect(proxy, timeout=20.0, cancel=None):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Gemini 出口 IP 检测")
+        self.title("Gemini节点检测")
         self.configure(bg="#f5f6f7")
         self.busy = False
         self._cancel = None
